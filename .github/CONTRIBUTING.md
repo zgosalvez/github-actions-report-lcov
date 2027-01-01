@@ -6,4 +6,4 @@ In this guide you will get an overview of the contribution workflow from opening
 
 ## Requirements
 
-Any PR affecting the functionality in the `src` folder must have a corresponding `test`.
+Any PR affecting the functionality in the `src` folder must have a corresponding test.

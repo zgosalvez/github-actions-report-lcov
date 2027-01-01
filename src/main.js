@@ -1,50 +1,100 @@
-const artifact = require('@actions/artifact');
-const core = require('@actions/core');
-const exec = require('@actions/exec');
-const github = require('@actions/github');
-const glob = require('@actions/glob');
-const lcovTotal = require("lcov-total");
 const os = require('os');
 const path = require('path');
+const { normalizeCoverageFiles } = require('./lcov');
+const { parseLcovSummary, parseLcovList, formatSummaryTable, formatFilesTable, formatLegend, parseThresholds, DEFAULT_THRESHOLDS } = require('./format');
+const { getTotalCoverage } = require('./coverage');
 
 const events = ['pull_request', 'pull_request_target'];
 
+let core;
+let exec;
+let github;
+let glob;
+
+async function globFiles(pattern) {
+  const patterns = pattern.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  const includes = patterns.filter(value => !value.startsWith('!')).map(value => path.resolve(value));
+  const ignores = patterns.filter(value => value.startsWith('!')).map(value => path.resolve(value.slice(1)));
+
+  return await glob.glob(includes, {
+    absolute: true,
+    nodir: true,
+    ignore: ignores,
+  });
+}
+
 async function run() {
   try {
+    core = await import('@actions/core');
+    exec = await import('@actions/exec');
+    github = await import('@actions/github');
+    glob = await import('glob');
+
     const tmpPath = path.resolve(os.tmpdir(), github.context.action);
     const coverageFilesPattern = core.getInput('coverage-files');
-    const globber = await glob.create(coverageFilesPattern);
-    const coverageFiles = await globber.glob();
+    const coverageFiles = await globFiles(coverageFilesPattern);
     const titlePrefix = core.getInput('title-prefix');
     const additionalMessage = core.getInput('additional-message');
     const updateComment = core.getInput('update-comment') === 'true';
+    const normalizedCoverage = await normalizeCoverageFiles(coverageFiles, tmpPath);
 
-    await genhtml(coverageFiles, tmpPath);
+    if (normalizedCoverage.fixedLines > 0) {
+      for (const file of normalizedCoverage.files) {
+        core.info(`Added missing LCOV line coverage for ${file.fixedLines} branch-only line(s) in ${file.coverageFile}.`);
+      }
+    }
 
+    const artifact = await genhtml(normalizedCoverage.coverageFiles, tmpPath);
+
+    // Keep coverage outputs based on the original tracefiles.
     const coverageFile = await mergeCoverages(coverageFiles, tmpPath);
-    const totalCoverage = lcovTotal(coverageFile);
+    const totalCoverage = await getTotalCoverage(coverageFile);
     const minimumCoverage = core.getInput('minimum-coverage');
     const gitHubToken = core.getInput('github-token').trim();
     const errorMessage = `The code coverage is too low: ${totalCoverage}. Expected at least ${minimumCoverage}.`;
     const isMinimumCoverageReached = totalCoverage >= minimumCoverage;
 
-    if (gitHubToken !== '' && events.includes(github.context.eventName)) {
+    const hasGithubToken = gitHubToken !== '';
+    const isPR = events.includes(github.context.eventName);
+
+    if (hasGithubToken && isPR) {
       const octokit = await github.getOctokit(gitHubToken);
       const summary = await summarize(coverageFile);
       const details = await detail(coverageFile, octokit);
+      
+      let thresholds;
+
+      try {
+        thresholds = parseThresholds(core.getInput('thresholds'));
+      } catch (error) {
+        core.warning(`${error.message} Falling back to the default thresholds.`);
+        thresholds = DEFAULT_THRESHOLDS;
+      }
+
+      const summaryTable = formatSummaryTable(parseLcovSummary(summary), thresholds);
+      const filesTable = formatFilesTable(parseLcovList(details), thresholds);
       const sha = github.context.payload.pull_request.head.sha;
       const shaShort = sha.substr(0, 7);
       const commentHeaderPrefix = `### ${titlePrefix ? `${titlePrefix} ` : ''}[LCOV](https://github.com/marketplace/actions/report-lcov) of commit`;
-      let body = `${commentHeaderPrefix} [<code>${shaShort}</code>](${github.context.payload.pull_request.number}/commits/${sha}) during [${github.context.workflow} #${github.context.runNumber}](../actions/runs/${github.context.runId})\n<pre>${summary}\n\nFiles changed coverage rate:${details}</pre>${additionalMessage ? `\n${additionalMessage}` : ''}`;
+      let body = `${commentHeaderPrefix} [<code>${shaShort}</code>](${github.context.payload.pull_request.number}/commits/${sha}) during [${github.context.workflow} #${github.context.runNumber}](../actions/runs/${github.context.runId})\n\n${summaryTable}\n\n${filesTable}\n\n${formatLegend(thresholds)}${additionalMessage ? `\n${additionalMessage}` : ''}`;
 
       if (!isMinimumCoverageReached) {
         body += `\n:no_entry: ${errorMessage}`;
       }
 
+      if (artifact) {
+        body += `\n[Full coverage report](../actions/runs/${github.context.runId}/artifacts/${artifact.id})`;
+
+        core.setOutput('artifact-id', artifact.id);
+      }
+
       updateComment ? await upsertComment(body, commentHeaderPrefix, octokit) : await createComment(body, octokit);
-    } else {
+    } else if (!hasGithubToken) {
       core.info("github-token received is empty. Skipping writing a comment in the PR.");
       core.info("Note: This could happen even if github-token was provided in workflow file. It could be because your github token does not have permissions for commenting in target repo.")
+    } else if (!isPR) {
+      core.info("The event is not a pull request. Skipping writing a comment.");
+      core.info("The event type is: " + github.context.eventName);
     }
 
     core.setOutput("total-coverage", totalCoverage);
@@ -53,7 +103,12 @@ async function run() {
       throw Error(errorMessage);
     }
   } catch (error) {
-    core.setFailed(error.message);
+    if (core && typeof core.setFailed === 'function') {
+      core.setFailed(error.message);
+      return;
+    }
+
+    throw error;
   }
 }
 
@@ -99,7 +154,14 @@ async function genhtml(coverageFiles, tmpPath) {
   const workingDirectory = core.getInput('working-directory').trim() || './';
   const artifactName = core.getInput('artifact-name').trim();
   const artifactPath = path.resolve(tmpPath, 'html').trim();
-  const args = [...coverageFiles, '--rc', 'lcov_branch_coverage=1'];
+  const args = [...coverageFiles, '--rc', 'branch_coverage=1'];
+
+  const ignoreErrors = core.getInput('genhtml-ignore-errors', { required: false }).trim();
+
+  if (ignoreErrors != '') {
+    args.push('--ignore-errors');
+    args.push(ignoreErrors);
+  }
 
   args.push('--output-directory');
   args.push(artifactPath);
@@ -107,18 +169,16 @@ async function genhtml(coverageFiles, tmpPath) {
   await exec.exec('genhtml', args, { cwd: workingDirectory });
 
   if (artifactName !== '') {
-    const globber = await glob.create(`${artifactPath}/**`);
-    const htmlFiles = await globber.glob();
+    const artifact = new (await import('@actions/artifact')).DefaultArtifactClient();
+    const htmlFiles = await globFiles(`${artifactPath}/**/**.*`);
 
     core.info(`Uploading artifacts.`);
 
-    await artifact
-      .create()
+    return await artifact
       .uploadArtifact(
         artifactName,
         htmlFiles,
         artifactPath,
-        { continueOnError: false },
       );
   } else {
     core.info("Skip uploading artifacts");
@@ -139,7 +199,14 @@ async function mergeCoverages(coverageFiles, tmpPath) {
   args.push('--output-file');
   args.push(mergedCoverageFile);
 
-  await exec.exec('lcov', [...args, '--rc', 'lcov_branch_coverage=1']);
+  const ignoreErrors = core.getInput('genhtml-ignore-errors', { required: false }).trim();
+
+  if (ignoreErrors != '') {
+    args.push('--ignore-errors');
+    args.push(ignoreErrors);
+  }
+
+  await exec.exec('lcov', [...args, '--rc', 'branch_coverage=1']);
 
   return mergedCoverageFile;
 }
@@ -157,12 +224,21 @@ async function summarize(coverageFile) {
     }
   };
 
-  await exec.exec('lcov', [
+  const args = [
     '--summary',
     coverageFile,
     '--rc',
-    'lcov_branch_coverage=1'
-  ], options);
+    'branch_coverage=1'
+  ];
+
+  const ignoreErrors = core.getInput('genhtml-ignore-errors', { required: false }).trim();
+
+  if (ignoreErrors !== '') {
+    args.push('--ignore-errors');
+    args.push(ignoreErrors);
+  }
+
+  await exec.exec('lcov', args, options);
 
   const lines = output
     .trim()
@@ -186,13 +262,22 @@ async function detail(coverageFile, octokit) {
     }
   };
 
-  await exec.exec('lcov', [
+  const args = [
     '--list',
     coverageFile,
     '--list-full-path',
     '--rc',
-    'lcov_branch_coverage=1',
-  ], options);
+    'branch_coverage=1',
+  ];
+
+  const ignoreErrors = core.getInput('genhtml-ignore-errors', { required: false }).trim();
+
+  if (ignoreErrors !== '') {
+    args.push('--ignore-errors');
+    args.push(ignoreErrors);
+  }
+
+  await exec.exec('lcov', args, options);
 
   let lines = output
     .trim()
@@ -215,8 +300,6 @@ async function detail(coverageFile, octokit) {
     if (index <= 2) return true; // Include header
 
     for (const changedFile of changedFiles) {
-      console.log(`${line} === ${changedFile}`);
-
       if (line.startsWith(changedFile)) return true;
     }
 
