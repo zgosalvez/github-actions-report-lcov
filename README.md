@@ -15,16 +15,18 @@ For more information on these inputs, see the [Workflow syntax for GitHub Action
 - `coverage-files`: The coverage files to scan. For example, `coverage/lcov.*.info`
 - `artifact-name`: The GitHub artifact name of the generated HTML report. For example, `code-coverage-report`. _Note:_ When downloading, it will be extracted in an `html` directory. Optional. Default: `` (Skips uploading of artifacts)
 - `minimum-coverage`: The minimum coverage to pass the check. Optional. Default: `0` (always passes)
-- `github-token`: Set the `${{ secrets.GITHUB_TOKEN }}` token to have the action comment the coverage summary in the pull request. This token is provided by Actions, you do not need to create your own token. Optional. Default: ``
+- `github-token`: Set the `${{ secrets.GITHUB_TOKEN }}` token to have the action comment the coverage summary in the pull request. This token is provided by Actions (after setting permissions - see sample workflow below), you do not need to create your own token. Optional. Default: ``
 - `working-directory`: The working directory containing the source files referenced in the LCOV files. Optional. Default: `./`
 - `title-prefix`: A prefix before the title "LCOV of commit...". Optional. Default: ``
 - `additional-message`: Custom text appended to the code coverage comment in the pull request. Optional. Default: ``
 - `update-comment`: Set to `true` to update the previous code coverage comment if such exists. When set to `false`, a new comment is always created. Optional. Default: `false`
+- `thresholds`: Two comma-separated coverage percentages, `green,yellow`, used to color the 🟢/🟡/🔴 badges in the PR comment. A rate at or above the first number is green, at or above the second is yellow, and below that is red. Optional. Default: `90,70`
 
 ### Outputs
 - `total-coverage`: The total coverage from scanned files.
+- `artifact-id`: The GitHub artifact id for the generated HTML report.
 
-Sample comment:
+Sample comment (rendered as markdown tables with color-coded coverage badges):
 ![Screenshot](assets/comment.png)
 
 ### Common workflow
@@ -39,6 +41,8 @@ jobs:
     name: Generate coverage report
     needs: testing
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
     steps:
     - name: Checkout code
       uses: actions/checkout@v2
@@ -46,7 +50,7 @@ jobs:
     - name: Setup LCOV
       uses: hrishikesh-kadam/setup-lcov@v1
     - name: Report code coverage
-      uses: zgosalvez/github-actions-report-lcov@v3
+      uses: zgosalvez/github-actions-report-lcov@v4
       with:
         coverage-files: coverage/lcov.*.info
         minimum-coverage: 90
