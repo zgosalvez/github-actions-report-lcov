@@ -11,17 +11,28 @@ let exec;
 let github;
 let glob;
 
+async function globFiles(pattern) {
+  const patterns = pattern.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+  const includes = patterns.filter(value => !value.startsWith('!')).map(value => path.resolve(value));
+  const ignores = patterns.filter(value => value.startsWith('!')).map(value => path.resolve(value.slice(1)));
+
+  return await glob.glob(includes, {
+    absolute: true,
+    nodir: true,
+    ignore: ignores,
+  });
+}
+
 async function run() {
   try {
     core = await import('@actions/core');
     exec = await import('@actions/exec');
     github = await import('@actions/github');
-    glob = await import('@actions/glob');
+    glob = await import('glob');
 
     const tmpPath = path.resolve(os.tmpdir(), github.context.action);
     const coverageFilesPattern = core.getInput('coverage-files');
-    const globber = await glob.create(coverageFilesPattern);
-    const coverageFiles = await globber.glob();
+    const coverageFiles = await globFiles(coverageFilesPattern);
     const titlePrefix = core.getInput('title-prefix');
     const additionalMessage = core.getInput('additional-message');
     const updateComment = core.getInput('update-comment') === 'true';
@@ -159,8 +170,7 @@ async function genhtml(coverageFiles, tmpPath) {
 
   if (artifactName !== '') {
     const artifact = new (await import('@actions/artifact')).DefaultArtifactClient();
-    const globber = await glob.create(`${artifactPath}/**/**.*`);
-    const htmlFiles = await globber.glob();
+    const htmlFiles = await globFiles(`${artifactPath}/**/**.*`);
 
     core.info(`Uploading artifacts.`);
 
