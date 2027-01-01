@@ -30,10 +30,10 @@
     "lcov-total": "^1.0.7"
   },
   "devDependencies": {
-    "@rollup/plugin-commonjs": "^29.0.3",
+    "@rollup/plugin-commonjs": "^29.1.2",
     "@rollup/plugin-json": "^6.2.0",
     "@rollup/plugin-node-resolve": "^16.0.3",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "rollup": "^4.71.1"
   }
 }
