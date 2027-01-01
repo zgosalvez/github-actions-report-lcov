@@ -2,6 +2,7 @@ const os = require('os');
 const path = require('path');
 const { normalizeCoverageFiles } = require('./lcov');
 const { parseLcovSummary, parseLcovList, formatSummaryTable, formatFilesTable, formatLegend, parseThresholds, DEFAULT_THRESHOLDS } = require('./format');
+const { getTotalCoverage } = require('./coverage');
 
 const events = ['pull_request', 'pull_request_target'];
 
@@ -28,7 +29,6 @@ async function run() {
     exec = await import('@actions/exec');
     github = await import('@actions/github');
     glob = await import('glob');
-    const { default: lcovTotal } = await import('lcov-total/src/index.js');
 
     const tmpPath = path.resolve(os.tmpdir(), github.context.action);
     const coverageFilesPattern = core.getInput('coverage-files');
@@ -48,7 +48,7 @@ async function run() {
 
     // Keep coverage outputs based on the original tracefiles.
     const coverageFile = await mergeCoverages(coverageFiles, tmpPath);
-    const totalCoverage = lcovTotal(coverageFile);
+    const totalCoverage = await getTotalCoverage(coverageFile);
     const minimumCoverage = core.getInput('minimum-coverage');
     const gitHubToken = core.getInput('github-token').trim();
     const errorMessage = `The code coverage is too low: ${totalCoverage}. Expected at least ${minimumCoverage}.`;

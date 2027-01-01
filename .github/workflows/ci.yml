@@ -50,6 +50,8 @@ jobs:
       run: npm ci
     - name: Run linter tool
       run: npm run lint
+    - name: Run tests
+      run: npm test
     - name: Prepare
       run: npm run prepare
     - name: Verify bundled action dependencies
