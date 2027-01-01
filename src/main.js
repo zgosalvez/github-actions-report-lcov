@@ -1,4 +1,3 @@
-const lcovTotal = require("lcov-total");
 const os = require('os');
 const path = require('path');
 const { normalizeCoverageFiles } = require('./lcov');
@@ -29,6 +28,7 @@ async function run() {
     exec = await import('@actions/exec');
     github = await import('@actions/github');
     glob = await import('glob');
+    const { default: lcovTotal } = await import('lcov-total/src/index.js');
 
     const tmpPath = path.resolve(os.tmpdir(), github.context.action);
     const coverageFilesPattern = core.getInput('coverage-files');
