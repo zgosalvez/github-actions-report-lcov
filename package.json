@@ -34,7 +34,7 @@
     "@rollup/plugin-json": "^6.2.0",
     "@rollup/plugin-node-resolve": "^16.1.0",
     "eslint": "^10.17.0",
-    "rollup": "^4.71.1"
+    "rollup": "^5.2.1"
   },
   "overrides": {
     "glob": "15.0.21",
